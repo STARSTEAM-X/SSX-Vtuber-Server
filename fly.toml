@@ -1,0 +1,30 @@
+# The name of the app is given to each command with -a, as everyone needs one of their own.
+primary_region = "sin"
+
+# Fly.io has no limit of its own. These keep a month below 5 USD: one machine all the time (2.83), this disk (0.15)
+# and 45 GB out of the server (1.80), at the prices of December 2026.
+[env]
+  MOST_GB = "45"
+  USAGE_FILE = "/data/usage"
+
+[mounts]
+  source = "usage"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Costs nothing while nobody is in a room.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 64
+    hard_limit = 64
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
