@@ -82,9 +82,16 @@ fn not_everyone_gets_in() {
     assert_eq!(enter(port, 'a', Some("guess")).1["error"], "password");
     assert_eq!(enter(port, 'a', None).1["error"], "none");
     assert_eq!(enter(port, 'x', Some("open")).1["error"], "bad");
-    let all: Vec<_> = (0..4).map(|_| enter(port, 'a', Some("open"))).collect();
+}
+
+#[test]
+fn a_room_has_no_limit_of_its_own() {
+    let port = start();
+    let mut all: Vec<_> = (0..12).map(|i| enter(port, 'a', (i == 0).then_some("open"))).collect();
     all.iter().for_each(|p| assert!(id(&p.1) > 0));
-    assert_eq!(enter(port, 'a', Some("open")).1["error"], "full");
+    say(&mut all[0].0, 0, true, b"all");
+    let from = id(&all[0].1).to_le_bytes();
+    all[1..].iter_mut().for_each(|p| assert_eq!(binary(&mut p.0), [&from[..], b"all"].concat()));
 }
 
 #[test]

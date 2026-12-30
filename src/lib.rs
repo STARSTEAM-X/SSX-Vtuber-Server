@@ -16,7 +16,6 @@ use std::{
 };
 use tungstenite::{Bytes, Error, Message, WebSocket, protocol::WebSocketConfig};
 
-pub const MOST_PEOPLE: usize = 4;
 const MOST_CONNECTIONS: usize = 64;
 const LARGEST: usize = 1 << 20;
 /// With so many bytes waiting, whatever may get lost is left out.
@@ -118,9 +117,6 @@ fn enter(rooms: &Shared, hello: &Value, password: &str) -> Result<(String, u32, 
         all.rooms.entry(room.to_owned()).or_default();
     }
     let people = all.rooms.get_mut(room).ok_or("none")?;
-    if people.len() >= MOST_PEOPLE {
-        return Err("full");
-    }
     all.last += 1;
     let person = Person::default();
     people.insert(all.last, person.clone());
