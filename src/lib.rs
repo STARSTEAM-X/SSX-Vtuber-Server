@@ -26,6 +26,7 @@ const PING: Duration = Duration::from_secs(20);
 /// How often people are told what is left of the budget.
 const TELL: Duration = Duration::from_secs(10);
 const SILENT: Duration = Duration::from_secs(60);
+const REJOIN: Duration = Duration::from_secs(60);
 
 /// What waits to be sent to someone.
 #[derive(Default)]
@@ -41,6 +42,7 @@ type Person = Arc<Mutex<Waiting>>;
 struct Rooms {
     /// The people in each room, by the numbers of their connections.
     rooms: BTreeMap<String, BTreeMap<u32, Person>>,
+    empty_since: BTreeMap<String, Instant>,
     /// Never used twice, so nobody takes one for somebody who has left.
     last: u32,
 }
@@ -113,10 +115,14 @@ fn enter(rooms: &Shared, hello: &Value, password: &str) -> Result<(String, u32, 
     }
     let mut all = lock(rooms);
     let all = &mut *all;
+    for (name, _) in all.empty_since.extract_if(.., |_, at| at.elapsed() >= REJOIN) {
+        all.rooms.remove(&name);
+    }
     if creates.is_some() {
         all.rooms.entry(room.to_owned()).or_default();
     }
     let people = all.rooms.get_mut(room).ok_or("none")?;
+    all.empty_since.remove(room);
     all.last += 1;
     let person = Person::default();
     people.insert(all.last, person.clone());
@@ -136,17 +142,20 @@ fn welcome(stream: TcpStream, rooms: &Shared, password: &str, budget: &Mutex<Bud
     let entered = if lock(budget).is_left() { enter(rooms, &serde_json::from_str(&hello).unwrap_or_default(), password) } else { Err("limit") };
     match entered {
         Ok((room, me, person)) => {
-            let is_left = talk(&mut socket, rooms, &room, me, &person, budget);
+            let end = talk(&mut socket, rooms, &room, me, &person, budget);
             let mut all = lock(rooms);
             if let Some(people) = all.rooms.get_mut(&room) {
                 people.remove(&me);
                 tell(people);
                 if people.is_empty() {
-                    all.rooms.remove(&room);
+                    match end {
+                        End::Lost => { all.empty_since.insert(room.clone(), Instant::now()); }
+                        End::Left | End::Quota => { all.rooms.remove(&room); }
+                    }
                 }
             }
             drop(all);
-            if !is_left {
+            if end == End::Quota {
                 let _ = socket.get_ref().set_nonblocking(false);
                 let _ = socket.send(Message::text(json!({"error": "limit"}).to_string()));
             }
@@ -158,36 +167,42 @@ fn welcome(stream: TcpStream, rooms: &Shared, password: &str, budget: &Mutex<Bud
     let _ = socket.flush();
 }
 
-/// `false` if it ends because nothing more may be sent this month.
-fn talk(socket: &mut WebSocket<TcpStream>, rooms: &Shared, room: &str, me: u32, person: &Person, budget: &Mutex<Budget>) -> bool {
+#[derive(PartialEq)]
+enum End {
+    Left,
+    Lost,
+    Quota,
+}
+
+fn talk(socket: &mut WebSocket<TcpStream>, rooms: &Shared, room: &str, me: u32, person: &Person, budget: &Mutex<Budget>) -> End {
     // Reading with a short timeout instead now and then ends the connection on Windows, with error 997.
     if socket.get_ref().set_nonblocking(true).is_err() {
-        return true;
+        return End::Lost;
     }
     let (mut heard, mut pinged, mut told) = (Instant::now(), Instant::now(), None::<Instant>);
     loop {
         let mut is_idle = false;
         if !lock(budget).is_left() {
-            return false;
+            return End::Quota;
         }
         match socket.read() {
             Ok(Message::Binary(data)) => {
                 heard = Instant::now();
                 if !pass_on(rooms, room, me, &data) {
-                    return true;
+                    return End::Lost;
                 }
             }
-            Ok(Message::Close(_)) => return true,
+            Ok(Message::Close(_)) => return End::Left,
             Ok(other) => {
                 heard = Instant::now();
                 // A ping is answered with as much.
                 lock(budget).add(other.len());
             }
             Err(e) if is_later(&e) => is_idle = true,
-            Err(_) => return true,
+            Err(_) => return End::Lost,
         }
         if heard.elapsed() > SILENT {
-            return true;
+            return End::Lost;
         }
         if told.is_none_or(|t| t.elapsed() > TELL) {
             told = Some(Instant::now());
@@ -199,7 +214,7 @@ fn talk(socket: &mut WebSocket<TcpStream>, rooms: &Shared, room: &str, me: u32, 
         if pinged.elapsed() > PING {
             pinged = Instant::now();
             if socket.write(Message::Ping(Bytes::new())).is_err_and(|e| !is_later(&e)) {
-                return true;
+                return End::Lost;
             }
         }
         loop {
@@ -207,13 +222,13 @@ fn talk(socket: &mut WebSocket<TcpStream>, rooms: &Shared, room: &str, me: u32, 
                 Ok(()) => {}
                 // The rest waits here, where it is counted.
                 Err(e) if is_later(&e) => break,
-                Err(_) => return true,
+                Err(_) => return End::Lost,
             }
             // Not sent while it is locked, or one slow line would stop the whole room.
             let next = {
                 let mut w = lock(person);
                 if w.stuck {
-                    return true;
+                    return End::Lost;
                 }
                 let next = w.messages.pop_front();
                 w.bytes -= next.as_ref().map_or(0, Message::len);
@@ -223,7 +238,7 @@ fn talk(socket: &mut WebSocket<TcpStream>, rooms: &Shared, room: &str, me: u32, 
             is_idle = false;
             lock(budget).add(message.len());
             if socket.write(message).is_err_and(|e| !is_later(&e)) {
-                return true;
+                return End::Lost;
             }
         }
         if is_idle {

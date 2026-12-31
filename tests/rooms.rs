@@ -103,12 +103,34 @@ fn whoever_leaves_is_gone() {
     assert_eq!(text(&mut a), json!({"here": [id(&me), id(&you)]}));
     drop(b);
     assert_eq!(text(&mut a), json!({"here": [id(&me)]}));
+    a.close(None).unwrap();
+    let _ = a.read();
     drop(a);
     // Nothing is left of the room.
     let end = Instant::now() + Duration::from_secs(5);
     while enter(port, 'a', None).1["error"] != "none" {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+
+#[test]
+fn last_person_can_rejoin_after_a_broken_connection() {
+    let port = start();
+    let (mut a, me) = enter(port, 'a', Some("open"));
+    assert_eq!(text(&mut a), json!({"here": [id(&me)]}));
+    a.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+    let _ = a.read();
+    drop(a);
+    let (mut b, you) = enter(port, 'a', None);
+    assert!(id(&you) > id(&me));
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        if text(&mut b) == json!({"here": [id(&you)]}) {
+            break;
+        }
+        assert!(Instant::now() < end);
     }
 }
 
